@@ -5,7 +5,7 @@
 
 Custom Prometheus exporter that surfaces the same metrics shown by `armbianmonitor` (CPU temp, PMIC temp, DC-IN voltage, cooling state, etc.) for boards not natively covered by `node_exporter`.
 
-Built for the Cubieboard2 (Allwinner A20 + AXP209 PMIC) running Armbian's legacy sunxi kernel, where these sensors are exposed through non-standard sysfs paths that `node_exporter`'s `hwmon` collector doesn't pick up.
+Built for the Cubieboard2 (Allwinner A20 + AXP209 PMIC) running Armbian, where these sensors are exposed through non-standard sysfs paths (`/sys/power/axp_pmu/...`) that `node_exporter`'s `hwmon` collector doesn't pick up. Originally written against Armbian's legacy sunxi kernel. Verified to work unchanged on the mainline `current` kernel (`6.18.53-current-sunxi`, Armbian 26.11), where Armbian still provides the same `axp_pmu` paths.
 
 ## Metrics
 
@@ -42,6 +42,34 @@ Built for the Cubieboard2 (Allwinner A20 + AXP209 PMIC) running Armbian's legacy
 The flags let the exporter run on other Allwinner/AXP209 boards or kernels where these sysfs paths differ.
 
 Metrics are served at `/metrics`.
+
+## Example: checking the power supply under load
+
+The DC-IN metrics come straight from the AXP209's ADC, so you can use the exporter to check whether a power supply or cable is good enough for the board. No multimeter needed. Undervoltage is a classic cause of SD card corruption on these boards.
+
+Measured on a Cubieboard2 with a 5V/2A supply (5.10 V open-circuit on a multimeter) and a 128GB SATA SSD on a USB-SATA adapter, running Armbian 26.11 (kernel `6.18.53-current-sunxi`):
+
+| Condition | `armbian_ac_current_amps` | `armbian_ac_voltage_volts` |
+| --- | --- | --- |
+| Idle | ~0.13–0.15 A | 4.95 V |
+| Both cores at 100% + 1 GB `dd` write to the SSD | ~0.30 A | 4.87 V |
+
+Both readings are within spec, and `dmesg` stayed free of USB resets and I/O errors. The 0.08 V drop for only +0.15 A points to a fairly resistive cable or barrel connector, though. A shorter, thicker cable or a 3A supply would add headroom.
+
+To reproduce it, sample the metrics while the board is under load:
+
+```sh
+M() { curl -s localhost:9101/metrics | grep -E '^armbian_ac_(voltage_volts|current_amps)' | tr '\n' ' '; echo; }
+M                                                   # idle
+yes >/dev/null & yes >/dev/null &                   # load both cores
+dd if=/dev/zero of=~/.loadtest bs=1M count=1024 oflag=direct status=none &
+for i in $(seq 8); do sleep 4; M; done              # sample under load
+kill %1 %2; wait; rm -f ~/.loadtest
+```
+
+Rough guide for the voltage at the board under load: above ~4.9 V is fine, 4.75–4.9 V is marginal (especially with a disk attached), and below ~4.75 V you should replace the supply or cable.
+
+Note: `armbian_ac_current_amps` is the AXP209's ACIN current sense. Depending on the board's power routing, devices fed directly from the 5V rail (e.g. USB VBUS) may not be fully reflected in it, so treat it as a relative indicator rather than the total board draw.
 
 ## Build
 
